@@ -288,3 +288,77 @@ def get_steamapps_dirs() -> Iterable[str]:
             if path and os.path.isdir(path):
                 dirs.append(path)
     return system.list_unique_folders(dirs)
+
+
+def _read_appinfo_common() -> dict[str, dict]:
+    """Return a mapping of appid -> common dict from Steam's appinfo.vdf."""
+    import struct
+
+    import vdf
+
+    steam_dir = get_steam_dir()
+    if not steam_dir:
+        return {}
+    appinfo_path = os.path.join(steam_dir, "appcache", "appinfo.vdf")
+    if not os.path.isfile(appinfo_path):
+        return {}
+    try:
+        with open(appinfo_path, "rb") as f:
+            data = f.read()
+        magic, _universe = struct.unpack_from("<II", data, 0)
+        offset = 8
+        string_table = None
+        if magic == 0x07564429:
+            (str_offset,) = struct.unpack_from("<Q", data, offset)
+            offset += 8
+            (count,) = struct.unpack_from("<I", data, str_offset)
+            pos = str_offset + 4
+            string_table = []
+            for _ in range(count):
+                end = data.index(b"\x00", pos)
+                string_table.append(data[pos:end].decode("utf-8", errors="replace"))
+                pos = end + 1
+        elif magic not in (0x07564427, 0x07564428):
+            return {}
+
+        hdr_size = 60 if magic in (0x07564428, 0x07564429) else 40
+        commons: dict[str, dict] = {}
+        while offset + 4 <= len(data):
+            (appid,) = struct.unpack_from("<I", data, offset)
+            offset += 4
+            if appid == 0:
+                break
+            (size,) = struct.unpack_from("<I", data, offset)
+            offset += 4
+            record_end = offset + size
+            vdf_bytes = data[offset + hdr_size : record_end]
+            offset = record_end
+            try:
+                parsed = vdf.binary_loads(vdf_bytes, key_table=string_table)
+                common = parsed.get("appinfo", {}).get("common")
+                if isinstance(common, dict):
+                    commons[str(appid)] = common
+            except Exception:
+                pass
+        return commons
+    except Exception as ex:
+        logger.warning("Failed to read Steam appinfo.vdf: %s", ex)
+        return {}
+
+
+def get_appinfo_types() -> dict[str, str]:
+    """Return a mapping of appid -> lowercased type (e.g. 'game', 'tool') from Steam's appinfo.vdf."""
+    return {
+        appid: common["type"].lower()
+        for appid, common in _read_appinfo_common().items()
+        if isinstance(common.get("type"), str)
+    }
+
+
+def get_appinfo_oslist() -> dict[str, str]:
+    """Return a mapping of appid -> lowercased oslist (e.g. 'windows,linux') from Steam's appinfo.vdf."""
+    return {
+        appid: common["oslist"].lower()
+        for appid, common in _read_appinfo_common().items()
+        if isinstance(common.get("oslist"), str)
+    }

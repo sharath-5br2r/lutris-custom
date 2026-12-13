@@ -10,7 +10,7 @@ from lutris.util.log import logger
 
 
 class ryujinx(Runner):
-    human_name = _("Ryujinx")
+    human_name = _("Ryujinx (and forks)")
     platform_dict = Runner.to_platform_dict([_("Nintendo Switch")])
     description = _("Nintendo Switch emulator")
     runnable_alone = True

@@ -10,8 +10,8 @@ from lutris.util.log import logger
 
 
 class yuzu(Runner):
-    human_name = _("Yuzu")
-    platform_dict = Runner.to_platform_dict([_("Nintendo Switch")])
+    human_name = _("Yuzu (and forks)")
+    platform_dict = Runner.to_platform_dict([_("Nintendo Switch"), _("Nintendo Switch 2")])
     description = _("Nintendo Switch emulator")
     runnable_alone = True
     runner_executable = "yuzu/yuzu-mainline.AppImage"
@@ -22,7 +22,14 @@ class yuzu(Runner):
             "type": "file",
             "label": _("ROM file"),
             "help": _("The game data, commonly called a ROM image."),
-        }
+        },
+        {
+            "option": "platform",
+            "type": "choice",
+            "label": _("Platform"),
+            "choices": platform_dict,
+            "default": next(iter(platform_dict.values())),
+        },
     ]
     runner_options = [
         {

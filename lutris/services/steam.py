@@ -19,7 +19,13 @@ from lutris.services.service_game import ServiceGame
 from lutris.services.service_media import ServiceMedia
 from lutris.util.log import logger
 from lutris.util.steam.appmanifest import AppManifest, get_appmanifests
-from lutris.util.steam.config import get_active_steamid64, get_steam_library, get_steamapps_dirs
+from lutris.util.steam.config import (
+    get_active_steamid64,
+    get_appinfo_oslist,
+    get_appinfo_types,
+    get_steam_library,
+    get_steamapps_dirs,
+)
 from lutris.util.strings import slugify
 
 
@@ -88,12 +94,40 @@ class SteamService(BaseService):
     ]
     game_class = SteamGame
 
+    def _is_excluded_app(self, appid, app_types):
+        """Return True if the Steam app is excluded or not a game according to Steam's appinfo.vdf."""
+        appid_str = str(appid)
+        if appid_str in self.excluded_appids:
+            return True
+        app_type = app_types.get(appid_str)
+        return bool(app_type and app_type != "game")
+
+    def _get_local_steam_games(self, seen_appids, app_types):
+        """Return locally installed Steam games not already in seen_appids."""
+        local_games = []
+        for steamapps_path in self.steamapps_paths:
+            for appmanifest_file in get_appmanifests(steamapps_path):
+                app_manifest_path = os.path.join(steamapps_path, appmanifest_file)
+                try:
+                    app_manifest = AppManifest(app_manifest_path)
+                    appid = str(app_manifest.steamid)
+                    if appid in seen_appids or self._is_excluded_app(appid, app_types):
+                        continue
+                    seen_appids.add(appid)
+                    local_games.append({"appid": appid, "name": app_manifest.name})
+                except Exception as ex:
+                    logger.error("Failed to process app manifest %s: %s", app_manifest_path, ex)
+        return local_games
+
     def load(self):
         """Return importable Steam games"""
         steamid = get_active_steamid64()
         if not steamid:
             raise RuntimeError(_("Unable to find your SteamID in the Steam configuration. Is Steam logged in?"))
-        steam_games = get_steam_library(steamid)
+        app_types = get_appinfo_types()
+        steam_games = get_steam_library(steamid) or []
+        seen_appids = {str(game["appid"]) for game in steam_games}
+        steam_games.extend(self._get_local_steam_games(seen_appids, app_types))
         if not steam_games:
             # An empty library almost always means the separate "Game details"
             # setting is private, even when the profile itself is public.
@@ -104,7 +138,7 @@ class SteamService(BaseService):
                 )
             )
         for steam_game in steam_games:
-            if steam_game["appid"] in self.excluded_appids:
+            if self._is_excluded_app(steam_game["appid"], app_types):
                 continue
             game = self.game_class.new_from_steam_game(steam_game)
             game.save()
@@ -118,8 +152,9 @@ class SteamService(BaseService):
             # Copy playtimes from Steam's data
             for game in get_games(filters={"service": self.id, "service_id": service_game["appid"]}):
                 steam_game_playtime = json.loads(service_game["details"]).get("playtime_forever")
-                playtime = steam_game_playtime / 60
-                sql.db_update(settings.DB_PATH, "games", {"playtime": playtime}, conditions={"id": game["id"]})
+                if steam_game_playtime is not None:
+                    playtime = steam_game_playtime / 60
+                    sql.db_update(settings.DB_PATH, "games", {"playtime": playtime}, conditions={"id": game["id"]})
 
     def get_installer_files(self, installer, _installer_file_id):
         steam_uri = "$STEAM:%s:."
@@ -147,7 +182,12 @@ class SteamService(BaseService):
                 for game in get_games(filters={"service": self.id, "service_id": appid})
                 if game["id"] not in existing_ids
             ]
+            oslist = get_appinfo_oslist().get(appid, "")
+            platform = "Linux" if "linux" in oslist.split(",") else "Windows"
             if any(game["installed"] for game in existing_games):
+                for game in existing_games:
+                    if game["installed"] and game.get("platform") != platform:
+                        update_existing(id=game["id"], platform=platform)
                 return
             game_config = LutrisConfig().game_level
             game_config["game"]["appid"] = appid
@@ -162,6 +202,7 @@ class SteamService(BaseService):
                     installed=1,
                     installed_at=int(time.time()),
                     configpath=configpath,
+                    platform=platform,
                 )
                 return existing_game["slug"]
             slug = self.get_installed_slug(service_game)
@@ -172,7 +213,7 @@ class SteamService(BaseService):
                 installed=1,
                 installer_slug=lutris_game_id,
                 configpath=configpath,
-                platform="Linux",
+                platform=platform,
                 service=self.id,
                 service_id=appid,
             )

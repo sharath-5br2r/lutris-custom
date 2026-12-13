@@ -96,3 +96,58 @@ class TestSteamLibrary(unittest.TestCase):
         self.assertEqual(games, [])
         self.assertIn("76561197960287930", "\n".join(logs.output))
         self.assertNotIn("SECRETKEY", "\n".join(logs.output))
+
+
+class TestSteamServiceLoad(unittest.TestCase):
+    """Loading Steam account games together with locally installed games"""
+
+    def test_load_includes_local_games_alongside_account_games(self):
+        from lutris.services import steam as steam_service_mod
+
+        service = steam_service_mod.SteamService()
+        account_games = [{"appid": "10", "name": "Account Game"}]
+
+        class _FakeManifest:
+            def __init__(self, path):
+                if path.endswith("appmanifest_10.acf"):
+                    self.steamid = "10"
+                    self.name = "Account Game"
+                else:
+                    self.steamid = "999999"
+                    self.name = "Local SLSteam Game"
+
+        saved_games = []
+
+        class _FakeGame:
+            @classmethod
+            def new_from_steam_game(cls, steam_game):
+                inst = cls()
+                inst.steam_game = steam_game
+                return inst
+
+            def save(self):
+                saved_games.append(self.steam_game)
+
+        with (
+            patch.object(steam_service_mod, "get_active_steamid64", return_value="76561197960287930"),
+            patch.object(steam_service_mod, "get_steam_library", return_value=list(account_games)),
+            patch.object(steam_service_mod, "get_steamapps_dirs", return_value=["/fake/steamapps"]),
+            patch.object(
+                steam_service_mod,
+                "get_appmanifests",
+                return_value=["appmanifest_10.acf", "appmanifest_999999.acf"],
+            ),
+            patch.object(steam_service_mod, "AppManifest", _FakeManifest),
+            patch.object(service, "game_class", _FakeGame),
+            patch.object(service, "match_games"),
+        ):
+            result = service.load()
+
+        self.assertEqual(
+            result,
+            [
+                {"appid": "10", "name": "Account Game"},
+                {"appid": "999999", "name": "Local SLSteam Game"},
+            ],
+        )
+        self.assertEqual(saved_games, result)
